@@ -27,8 +27,8 @@ pub const HOSTAPD_ULTRA: &str = concat_nl!(
     "vendor_elements=DD4500A0400000020022010A424D57436172506C61790203424D57030F4632352D4E425445766F2D3037313604030001A90606E03501B89DFC0706E03501B89DFCDD0400A04000",
     "",
     "assocresp_elements=7f0400000080",
-    "beacon_int=25",
-    "dtim_period=1"
+    "beacon_int=100",
+    "dtim_period=2"
 );
 
 // Tested for: BCM4358

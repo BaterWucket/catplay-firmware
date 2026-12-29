@@ -1,0 +1,154 @@
+name: Build X1600 NAND CatPlay
+
+on:
+  workflow_dispatch:
+    inputs:
+      catplay_repo:
+        description: "GitHub OWNER/REPO containing CatPlay source"
+        required: true
+        default: "catplay-labs/catplay"
+        type: string
+      catplay_ref:
+        description: "Branch, tag, or commit in catplay_repo"
+        required: true
+        default: "feat/phone-picker"
+        type: string
+      build_recovery:
+        description: "Build x1600-aic8800d80-nand-recov (RAM recovery + tools)"
+        required: false
+        default: true
+        type: boolean
+      build_main:
+        description: "Build x1600-aic8800d80-nand (production SPI-NAND image)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x1600-nand-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-rust:
+    name: Test picker & check catplay_c2a (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config libclang-dev cmake build-essential
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Checkout CatPlay source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.catplay_repo }}
+          ref: ${{ inputs.catplay_ref }}
+          path: catplay
+      - name: Run catplay_picker and catplay_fb tests
+        working-directory: catplay
+        run: |
+          cargo test -p catplay_fb --features export
+          cargo test -p catplay_picker
+      - name: Type-check catplay_c2a on Linux
+        working-directory: catplay
+        run: cargo check -p catplay_c2a
+
+  build-firmware:
+    name: Build Yocto X1600 SPI-NAND firmware
+    needs: check-rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          docker system prune -af || true
+          df -h
+
+      - name: Checkout firmware repo with submodules
+        uses: actions/checkout@v4
+        with:
+          path: firmware
+          submodules: recursive
+
+      - name: Checkout CatPlay source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.catplay_repo }}
+          ref: ${{ inputs.catplay_ref }}
+          path: catplay
+
+      - name: Enable rm_work to stay within GitHub runner disk
+        run: |
+          printf '\nINHERIT += "rm_work"\n' >> firmware/.ci/config/local.conf
+
+      - name: Install 7zip for bundle packing
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full
+
+      - name: Bundle CatPlay source
+        run: bash firmware/meta-catplay/scripts/create-src-bundle.sh "$PWD/catplay"
+
+      - name: Build selected X1600 NAND machines
+        env:
+          NO_COLOR: "1"
+        run: |
+          if [ "${{ inputs.build_recovery }}" != "true" ] && [ "${{ inputs.build_main }}" != "true" ]; then
+            echo "Select at least one of build_recovery or build_main" >&2
+            exit 1
+          fi
+          if [ "${{ inputs.build_recovery }}" = "true" ]; then
+            KEEP_FLAG="--no-keep-container"
+            if [ "${{ inputs.build_main }}" = "true" ]; then
+              KEEP_FLAG="--keep-container"
+            fi
+            python3 firmware/.ci/build-fw.py \
+              --firmware-dir "$PWD/firmware" \
+              --alias x1600-nand \
+              --machine x1600-aic8800d80-nand-recov \
+              --target c2a-system-bundle \
+              --artifacts-output "$PWD/artifacts" \
+              --pack-artifacts \
+              "$KEEP_FLAG"
+          fi
+          if [ "${{ inputs.build_main }}" = "true" ]; then
+            FRESH_FLAG="--fresh-c2a-bundle"
+            if [ "${{ inputs.build_recovery }}" = "true" ]; then
+              FRESH_FLAG="--no-fresh-c2a-bundle"
+            fi
+            python3 firmware/.ci/build-fw.py \
+              --firmware-dir "$PWD/firmware" \
+              --alias x1600-nand \
+              --machine x1600-aic8800d80-nand \
+              --target c2a-system-bundle \
+              --artifacts-output "$PWD/artifacts" \
+              --pack-artifacts \
+              --no-keep-container \
+              "$FRESH_FLAG"
+          fi
+          ls -lhR "$PWD/artifacts/c2a" || ls -lhR "$PWD/artifacts"
+
+      - name: Upload firmware bundles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: catplay-x1600-nand-bundles
+          path: artifacts/c2a/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload raw tmp-c2a artifacts (fallback if packing differed)
+        if: failure() || success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: catplay-x1600-nand-raw
+          path: artifacts/tmp-c2a/**
+          if-no-files-found: ignore
+          retention-days: 7

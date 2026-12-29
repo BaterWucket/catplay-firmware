@@ -66,8 +66,7 @@ fn ubi_mount_source(mtd_num: i32) -> Result<(CString<64>, Option<i32>), &'static
             let _ = SystemUtil::modprobe("ubi");
             let ctrl = SmallFd::open("/dev/ubi_ctrl")?;
             let mut request = UbiAttachReq { ubi_num: -1, mtd_num, ..Default::default() };
-            let attach = ((1u32 << 30) | ((core::mem::size_of::<UbiAttachReq>() as u32) << 16)
-                | (b'o' as u32) << 8 | 64) as libc::Ioctl;
+            let attach = libc::_IOW::<UbiAttachReq>(b'o' as u32, 64);
             if unsafe { libc::ioctl(ctrl.raw_fd(), attach, &mut request) } < 0 {
                 dmesg!("[boot] UBI attach failed for mtd{mtd_num}, errno {}", unsafe { *libc::__errno_location() });
                 return Err("UBI attach failed");
@@ -124,8 +123,7 @@ fn mount_persist_ubifs(mtd_num: i32) -> Result<(), &'static str> {
         // Release only the attachment created by this probe before trying JFFS2.
         // Linux UBI_IOCDET = _IOW('o', 65, __s32).
         let ctrl = SmallFd::open("/dev/ubi_ctrl")?;
-        let detach = ((1u32 << 30) | ((core::mem::size_of::<i32>() as u32) << 16)
-            | (b'o' as u32) << 8 | 65) as libc::Ioctl;
+        let detach = libc::_IOW::<i32>(b'o' as u32, 65);
         if unsafe { libc::ioctl(ctrl.raw_fd(), detach, &mut number) } < 0 {
             dmesg!("[boot] Failed to detach ubi{number} after unsuccessful persist probe");
             return Err("UBI detach failed");
